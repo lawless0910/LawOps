@@ -9,6 +9,7 @@ import (
 
 	"github.com/lawless0910/LawOps/internal/audit"
 	"github.com/lawless0910/LawOps/internal/config"
+	"github.com/lawless0910/LawOps/internal/proxy/policy"
 	"github.com/lawless0910/LawOps/internal/sshx"
 	"github.com/lawless0910/LawOps/internal/uplink"
 )
@@ -24,9 +25,21 @@ const (
 // PromptConfirm asks a yes/no question; it has no fields.
 const PromptConfirm = "confirm"
 
+// Kinds of internet session. Both run the same way (guard, forward, proxy
+// on this computer) and put the server back the same way; only the proxy
+// policy differs.
+const (
+	// ModeRepo ("Proxy repo"): the domains of the profiles in config.yaml.
+	ModeRepo = "repo"
+	// ModeInternet ("Proxy internet"): any public address on ports 80 and
+	// 443. Private and local addresses stay blocked.
+	ModeInternet = "internet"
+)
+
 // InternetState is a tab's internet session, for the UI.
 type InternetState struct {
 	State   string   `json:"state"`
+	Mode    string   `json:"mode,omitempty"`  // ModeRepo or ModeInternet
 	Until   int64    `json:"until,omitempty"` // unix ms
 	Applied []string `json:"applied,omitempty"`
 	Domains []string `json:"domains,omitempty"`
@@ -57,11 +70,15 @@ var errNoTab = errors.New("tab chưa kết nối tới server")
 
 // InternetOn gives the tab's server internet access through this computer
 // (spec sections 5 and 8): it checks the guard, offers to install it, and
-// starts a session on the tab's SSH connection. Progress and the result go
-// to the terminal and the tab state.
-func (m *Manager) InternetOn(id string) error {
+// starts a session on the tab's SSH connection. mode is ModeRepo or
+// ModeInternet; the latter is confirmed first. Progress and the result go
+// to the terminal and the tab state. A tab has one session at a time.
+func (m *Manager) InternetOn(id, mode string) error {
 	if m.opts.Uplink == nil {
 		return errors.New("bản LawOps này không bật tính năng Internet")
+	}
+	if mode != ModeRepo && mode != ModeInternet {
+		return fmt.Errorf("không biết chế độ proxy %q", mode)
 	}
 	t, err := m.get(id)
 	if err != nil {
@@ -80,9 +97,17 @@ func (m *Manager) InternetOn(id string) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.netCancel = cancel
 	t.mu.Unlock()
-	t.setState(gen, func(s *TabState) { s.Internet = InternetState{State: NetStarting} })
-	go t.internet(ctx, cancel, client, gen)
+	t.setState(gen, func(s *TabState) { s.Internet = InternetState{State: NetStarting, Mode: mode} })
+	go t.internet(ctx, cancel, client, gen, mode)
 	return nil
+}
+
+// modeName is how the UI names a mode.
+func modeName(mode string) string {
+	if mode == ModeInternet {
+		return "Proxy internet"
+	}
+	return "Proxy repo"
 }
 
 // InternetOff ends the tab's internet session; the guard puts the server
@@ -141,9 +166,9 @@ func (m *Manager) UninstallGuard(id string) error {
 }
 
 // internet runs one session from the check to its end.
-func (t *tab) internet(ctx context.Context, cancel context.CancelFunc, client *sshx.Client, gen int) {
+func (t *tab) internet(ctx context.Context, cancel context.CancelFunc, client *sshx.Client, gen int, mode string) {
 	defer cancel()
-	sess, err := t.startInternet(ctx, client, gen)
+	sess, err := t.startInternet(ctx, client, gen, mode)
 	t.mu.Lock()
 	t.netCancel = nil
 	live := err == nil && !t.closed && t.gen == gen
@@ -153,9 +178,9 @@ func (t *tab) internet(ctx context.Context, cancel context.CancelFunc, client *s
 	t.mu.Unlock()
 	if err != nil {
 		if !errors.Is(err, context.Canceled) && !errors.Is(err, uplink.ErrCancelled) {
-			t.netError(gen, "Không bật được Internet: "+describeUplinkError(err, t.target))
+			t.netError(gen, "Không bật được "+modeName(mode)+": "+describeUplinkError(err, t.target))
 		} else {
-			t.netNote(gen, "Đã huỷ bật Internet.")
+			t.netNote(gen, "Đã huỷ bật "+modeName(mode)+".")
 		}
 		t.setState(gen, func(s *TabState) { s.Internet = InternetState{} })
 		return
@@ -165,9 +190,9 @@ func (t *tab) internet(ctx context.Context, cancel context.CancelFunc, client *s
 		return
 	}
 	t.setState(gen, func(s *TabState) {
-		s.Internet = InternetState{State: NetOn, Until: sess.Ready.Expires.UnixMilli(), Applied: sess.Ready.Applied, Domains: t.netDomains}
+		s.Internet = InternetState{State: NetOn, Mode: mode, Until: sess.Ready.Expires.UnixMilli(), Applied: sess.Ready.Applied, Domains: t.netDomains}
 	})
-	t.printReady(gen, sess)
+	t.printReady(gen, sess, mode)
 
 	<-sess.Done()
 	t.mu.Lock()
@@ -175,15 +200,20 @@ func (t *tab) internet(ctx context.Context, cancel context.CancelFunc, client *s
 		t.net = nil
 	}
 	t.mu.Unlock()
-	t.printEnd(gen, sess.Result(), contains(sess.Ready.Applied, "shell"))
+	t.printEnd(gen, sess.Result(), contains(sess.Ready.Applied, "shell"), mode)
 	t.setState(gen, func(s *TabState) { s.Internet = InternetState{} })
 }
 
-func (t *tab) startInternet(ctx context.Context, client *sshx.Client, gen int) (*uplink.Session, error) {
+func (t *tab) startInternet(ctx context.Context, client *sshx.Client, gen int, mode string) (*uplink.Session, error) {
 	uo := t.m.opts.Uplink
 	cfg, err := uo.Config()
 	if err != nil {
 		return nil, fmt.Errorf("config.yaml: %w", err)
+	}
+	if mode == ModeInternet {
+		if err := t.confirmOpen(ctx, time.Duration(cfg.Defaults.TTL)); err != nil {
+			return nil, err
+		}
 	}
 	t.netNote(gen, "Đang kiểm tra proxy-guard trên server…")
 	g, err := uplink.Check(ctx, client)
@@ -206,18 +236,30 @@ func (t *tab) startInternet(ctx context.Context, client *sshx.Client, gen int) (
 	}
 
 	distro := config.ParseOSRelease(g.OSRelease)
-	profiles := cfg.ProfilesFor(t.target.Host, distro)
-	pol, err := cfg.Policy(profiles)
-	if err != nil {
-		return nil, fmt.Errorf("config.yaml: %w", err)
-	}
-	domains := cfg.Domains(profiles)
-	if len(domains) == 0 && len(cfg.AllowCIDRs) == 0 {
-		name := distro.ID
-		if name == "" {
-			name = "không rõ"
+	var (
+		pol      *policy.Policy
+		domains  []string
+		starting string
+	)
+	if mode == ModeInternet {
+		if pol, err = cfg.OpenPolicy(); err != nil {
+			return nil, fmt.Errorf("config.yaml: %w", err)
 		}
-		return nil, fmt.Errorf("chưa có domain nào được phép cho server này (distro: %s). Thêm một profile cho nó trong config.yaml", name)
+		starting = "Đang bật Proxy internet (mọi địa chỉ công khai, port 80 và 443)…"
+	} else {
+		profiles := cfg.ProfilesFor(t.target.Host, distro)
+		if pol, err = cfg.Policy(profiles); err != nil {
+			return nil, fmt.Errorf("config.yaml: %w", err)
+		}
+		domains = cfg.Domains(profiles)
+		if len(domains) == 0 && len(cfg.AllowCIDRs) == 0 {
+			name := distro.ID
+			if name == "" {
+				name = "không rõ"
+			}
+			return nil, fmt.Errorf("chưa có domain nào được phép cho server này (distro: %s). Thêm một profile cho nó trong config.yaml, hoặc dùng Proxy internet", name)
+		}
+		starting = "Đang bật Proxy repo (profile: " + strings.Join(profiles, ", ") + ")…"
 	}
 	t.mu.Lock()
 	t.netDomains = domains
@@ -226,6 +268,7 @@ func (t *tab) startInternet(ctx context.Context, client *sshx.Client, gen int) (
 	o := uplink.Options{
 		Host:      t.target.Host,
 		Policy:    pol,
+		Label:     mode,
 		TTL:       time.Duration(cfg.Defaults.TTL),
 		Idle:      time.Duration(cfg.Defaults.Idle),
 		Apply:     distro.Modules(),
@@ -242,8 +285,43 @@ func (t *tab) startInternet(ctx context.Context, client *sshx.Client, gen int) (
 	if uo.Adjust != nil {
 		uo.Adjust(&o)
 	}
-	t.netNote(gen, "Đang bật Internet (profile: "+strings.Join(profiles, ", ")+")…")
+	t.netNote(gen, starting)
 	return uplink.Start(ctx, client, o)
+}
+
+// confirmOpen asks before a "Proxy internet" session: unlike Proxy repo,
+// it lets the server reach any public address.
+func (t *tab) confirmOpen(ctx context.Context, ttl time.Duration) error {
+	a, err := t.m.prompts.ask(ctx, PromptRequest{
+		TabID:   t.id,
+		Kind:    PromptConfirm,
+		Title:   "Bật Proxy internet?",
+		Confirm: "Bật Proxy internet",
+		Message: t.target.Host + " sẽ vào được mọi địa chỉ công khai trên Internet (port 80 và 443) qua máy này, " +
+			"tối đa " + hours(ttl) + ", cho tới khi tắt, đóng tab hoặc tắt app.",
+		Note: "Mạng nội bộ, mạng LAN và chính máy này vẫn bị chặn. Tắt là server trở về như trước khi bật. " +
+			"Chỉ cần kho cài gói thì dùng Proxy repo.",
+	})
+	if err != nil {
+		return err
+	}
+	if !a.ok {
+		return uplink.ErrCancelled
+	}
+	return nil
+}
+
+// hours writes a TTL for people: "8 giờ", "30 phút", "1 giờ 30 phút".
+func hours(d time.Duration) string {
+	d = d.Round(time.Minute)
+	h, m := int(d.Hours()), int(d.Minutes())%60
+	switch {
+	case h == 0:
+		return fmt.Sprintf("%d phút", m)
+	case m == 0:
+		return fmt.Sprintf("%d giờ", h)
+	}
+	return fmt.Sprintf("%d giờ %d phút", h, m)
 }
 
 // installGuard asks before installing the guard, then installs it with
@@ -330,10 +408,10 @@ func (t *tab) stopInternet() {
 	}
 }
 
-func (t *tab) printReady(gen int, s *uplink.Session) {
+func (t *tab) printReady(gen int, s *uplink.Session, mode string) {
 	r := s.Ready
 	until := r.Expires.Format("15:04")
-	lines := []string{green("[Internet] Đã bật: " + t.target.Host + " dùng Internet qua máy này đến " + until + ".")}
+	lines := []string{green("[Internet] Đã bật " + modeName(mode) + ": " + t.target.Host + " dùng Internet qua máy này đến " + until + ".")}
 	applied := strings.Join(r.Applied, ", ")
 	var sk []string
 	for _, x := range r.Skipped {
@@ -349,7 +427,11 @@ func (t *tab) printReady(gen int, s *uplink.Session) {
 	t.mu.Lock()
 	domains := t.netDomains
 	t.mu.Unlock()
-	lines = append(lines, dim("[Internet] Chỉ cho phép: "+strings.Join(domains, ", ")))
+	if mode == ModeInternet {
+		lines = append(lines, dim("[Internet] Cho phép: mọi địa chỉ công khai, port 80 và 443. Mạng nội bộ và máy này vẫn bị chặn."))
+	} else {
+		lines = append(lines, dim("[Internet] Chỉ cho phép: "+strings.Join(domains, ", ")))
+	}
 	if idle := s.IdleTimeout(); idle > 0 {
 		lines = append(lines, dim(fmt.Sprintf("[Internet] Tự tắt sau %v không dùng, hoặc khi đóng tab/ngắt kết nối; server sẽ trở về như cũ.", idle)))
 	}
@@ -378,20 +460,21 @@ var endReasons = map[string]string{
 	"connection_lost": "mất kết nối SSH",
 }
 
-func (t *tab) printEnd(gen int, r uplink.Result, shell bool) {
+func (t *tab) printEnd(gen int, r uplink.Result, shell bool, mode string) {
 	why := endReasons[r.Reason]
 	if why == "" {
 		why = r.Reason
 	}
+	off := "[Internet] Đã tắt " + modeName(mode) + " ("
 	switch {
 	case r.OK():
-		t.print(gen, "\r\n"+green("[Internet] Đã tắt ("+why+"). Server đã trở về như trước khi bật.")+"\r\n")
+		t.print(gen, "\r\n"+green(off+why+"). Server đã trở về như trước khi bật.")+"\r\n")
 	case strings.HasPrefix(r.Reverted, "partial"):
-		t.print(gen, "\r\n"+yellow("[Internet] Đã tắt ("+why+") nhưng guard chưa gỡ hết: "+
+		t.print(gen, "\r\n"+yellow(off+why+") nhưng guard chưa gỡ hết: "+
 			strings.TrimSpace(strings.TrimPrefix(r.Reverted, "partial"))+
 			". Lần bật sau guard sẽ tự dọn trước.")+"\r\n")
 	default:
-		t.print(gen, "\r\n"+yellow("[Internet] Đã tắt ("+why+"). Chưa nhận được xác nhận từ guard: "+
+		t.print(gen, "\r\n"+yellow(off+why+"). Chưa nhận được xác nhận từ guard: "+
 			"guard trên server tự trả lại cấu hình khi mất kết nối (trong khoảng 20 giây).")+"\r\n")
 	}
 	if shell {

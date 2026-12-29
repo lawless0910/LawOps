@@ -167,7 +167,7 @@ func (e *netEnv) waitNet(state string) TabState {
 
 func TestInternetInstallsGuardThenTurnsOnAndOff(t *testing.T) {
 	e := netSetup(t, &uplinktest.Host{SudoPassword: "sudopw"})
-	if err := e.m.InternetOn(e.tab); err != nil {
+	if err := e.m.InternetOn(e.tab, ModeRepo); err != nil {
 		t.Fatal(err)
 	}
 	st := e.waitNet(NetOn)
@@ -191,7 +191,7 @@ func TestInternetInstallsGuardThenTurnsOnAndOff(t *testing.T) {
 		t.Errorf("InternetActive = %d", e.m.InternetActive())
 	}
 	// A second click while on does nothing.
-	if err := e.m.InternetOn(e.tab); err != nil {
+	if err := e.m.InternetOn(e.tab, ModeRepo); err != nil {
 		t.Fatal(err)
 	}
 
@@ -209,7 +209,7 @@ func TestInternetInstallsGuardThenTurnsOnAndOff(t *testing.T) {
 	e.ui.waitOutput(e.tab, "you said: hello")
 
 	// On again: the guard is installed now, so no more prompts.
-	if err := e.m.InternetOn(e.tab); err != nil {
+	if err := e.m.InternetOn(e.tab, ModeRepo); err != nil {
 		t.Fatal(err)
 	}
 	e.waitNet(NetOn)
@@ -220,7 +220,7 @@ func TestInternetInstallsGuardThenTurnsOnAndOff(t *testing.T) {
 
 func TestInternetStopsWhenTabCloses(t *testing.T) {
 	e := netSetup(t, &uplinktest.Host{Installed: true})
-	e.m.InternetOn(e.tab)
+	e.m.InternetOn(e.tab, ModeRepo)
 	e.waitNet(NetOn)
 	if got := strings.Join(e.ui.promptKinds(), ","); got != "hostkey,secret" {
 		t.Errorf("prompts %s: an installed guard needs none", got)
@@ -233,7 +233,7 @@ func TestInternetStopsWhenTabCloses(t *testing.T) {
 
 func TestInternetStopsWhenShellExits(t *testing.T) {
 	e := netSetup(t, &uplinktest.Host{Installed: true})
-	e.m.InternetOn(e.tab)
+	e.m.InternetOn(e.tab, ModeRepo)
 	e.waitNet(NetOn)
 	e.m.Write(e.tab, "exit\r")
 	e.ui.waitState(e.tab, StateClosed)
@@ -248,8 +248,8 @@ func TestInternetStopsWhenShellExits(t *testing.T) {
 func TestInternetCancelInstall(t *testing.T) {
 	e := netSetup(t, &uplinktest.Host{})
 	e.ui.answer = func(p PromptRequest) (bool, []string) { return p.Kind != PromptConfirm, nil }
-	e.m.InternetOn(e.tab)
-	e.ui.waitOutput(e.tab, "Đã huỷ bật Internet.")
+	e.m.InternetOn(e.tab, ModeRepo)
+	e.ui.waitOutput(e.tab, "Đã huỷ bật Proxy repo.")
 	e.waitNet(NetOff)
 	if e.host.IsInstalled() {
 		t.Error("installed although cancelled")
@@ -258,7 +258,7 @@ func TestInternetCancelInstall(t *testing.T) {
 
 func TestInternetConnectionLost(t *testing.T) {
 	e := netSetup(t, &uplinktest.Host{Installed: true})
-	e.m.InternetOn(e.tab)
+	e.m.InternetOn(e.tab, ModeRepo)
 	e.waitNet(NetOn)
 	e.srv.DropConnections()
 	e.ui.waitState(e.tab, StateClosed)
@@ -270,18 +270,18 @@ func TestInternetNeedsConnectedTab(t *testing.T) {
 	e := netSetup(t, &uplinktest.Host{Installed: true})
 	e.m.Write(e.tab, "exit\r")
 	e.ui.waitState(e.tab, StateClosed)
-	if err := e.m.InternetOn(e.tab); err == nil {
+	if err := e.m.InternetOn(e.tab, ModeRepo); err == nil {
 		t.Error("InternetOn on a closed tab")
 	}
 	m := NewManager(Options{Emitter: e.ui})
-	if err := m.InternetOn("x"); err == nil || !strings.Contains(err.Error(), "không bật") {
+	if err := m.InternetOn("x", ModeRepo); err == nil || !strings.Contains(err.Error(), "không bật") {
 		t.Errorf("without UplinkOptions: %v", err)
 	}
 }
 
 func TestUninstallGuard(t *testing.T) {
 	e := netSetup(t, &uplinktest.Host{Installed: true})
-	e.m.InternetOn(e.tab)
+	e.m.InternetOn(e.tab, ModeRepo)
 	e.waitNet(NetOn)
 	if err := e.m.UninstallGuard(e.tab); err == nil {
 		t.Error("uninstall while the internet is on")
@@ -294,5 +294,140 @@ func TestUninstallGuard(t *testing.T) {
 	e.ui.waitOutput(e.tab, "Đã gỡ proxy-guard")
 	if e.host.IsInstalled() {
 		t.Error("still installed")
+	}
+}
+
+// sessionOpts records the policy and label each session was started with,
+// before the test harness swaps the policy for its own.
+func (e *netEnv) sessionOpts() *[]uplink.Options {
+	var got []uplink.Options
+	inner := e.m.opts.Uplink.Adjust
+	e.m.opts.Uplink.Adjust = func(o *uplink.Options) {
+		got = append(got, *o)
+		inner(o)
+	}
+	return &got
+}
+
+func (e *netEnv) startEvent(t *testing.T) audit.Event {
+	t.Helper()
+	for {
+		select {
+		case ev := <-e.audit.evs:
+			if ev.Event == audit.SessionStart {
+				return ev
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("no session_start audit event")
+		}
+	}
+}
+
+func TestProxyInternetAsksThenOpensAndPutsTheServerBack(t *testing.T) {
+	e := netSetup(t, &uplinktest.Host{Installed: true})
+	opts := e.sessionOpts()
+	var asked []PromptRequest
+	e.ui.answer = func(p PromptRequest) (bool, []string) {
+		asked = append(asked, p)
+		return true, nil
+	}
+	if err := e.m.InternetOn(e.tab, ModeInternet); err != nil {
+		t.Fatal(err)
+	}
+	st := e.waitNet(NetOn)
+	if st.Internet.Mode != ModeInternet || len(st.Internet.Domains) != 0 {
+		t.Errorf("internet state %+v", st.Internet)
+	}
+	if len(asked) != 1 || asked[0].Kind != PromptConfirm || asked[0].Title != "Bật Proxy internet?" ||
+		!strings.Contains(asked[0].Message, "port 80 và 443") || !strings.Contains(asked[0].Message, "8 giờ") ||
+		!strings.Contains(asked[0].Note, "vẫn bị chặn") {
+		t.Errorf("prompts %+v", asked)
+	}
+	if len(*opts) != 1 || !(*opts)[0].Policy.Open() || (*opts)[0].Label != ModeInternet {
+		t.Errorf("session options %+v", *opts)
+	}
+	if ev := e.startEvent(t); !strings.HasPrefix(ev.Reason, "mode=internet ") {
+		t.Errorf("audit session_start %q", ev.Reason)
+	}
+	e.ui.waitOutput(e.tab, "[Internet] Đã bật Proxy internet")
+	e.ui.waitOutput(e.tab, "Cho phép: mọi địa chỉ công khai, port 80 và 443")
+
+	// One session per tab: Proxy repo cannot start next to it.
+	if err := e.m.InternetOn(e.tab, ModeRepo); err != nil {
+		t.Fatal(err)
+	}
+	if st := e.ui.last(e.tab); st.Internet.Mode != ModeInternet || len(*opts) != 1 {
+		t.Errorf("a second session started: %+v", st.Internet)
+	}
+
+	if err := e.m.InternetOff(e.tab); err != nil {
+		t.Fatal(err)
+	}
+	e.waitNet(NetOff)
+	e.ui.waitOutput(e.tab, "Đã tắt Proxy internet (theo yêu cầu). Server đã trở về như trước khi bật.")
+	if sessions, stops, _ := e.host.Counts(); sessions != 1 || stops != 1 {
+		t.Errorf("sessions=%d stops=%d", sessions, stops)
+	}
+
+	// Proxy repo afterwards uses the allowlist, without asking.
+	if err := e.m.InternetOn(e.tab, ModeRepo); err != nil {
+		t.Fatal(err)
+	}
+	if st := e.waitNet(NetOn); st.Internet.Mode != ModeRepo || len(st.Internet.Domains) == 0 {
+		t.Errorf("repo state %+v", st.Internet)
+	}
+	if len(asked) != 1 || (*opts)[1].Policy.Open() || (*opts)[1].Label != ModeRepo {
+		t.Errorf("repo session: prompts %d, options %+v", len(asked), (*opts)[1])
+	}
+}
+
+func TestProxyInternetDeclined(t *testing.T) {
+	e := netSetup(t, &uplinktest.Host{Installed: true})
+	e.ui.answer = func(p PromptRequest) (bool, []string) { return p.Kind != PromptConfirm, nil }
+	e.m.InternetOn(e.tab, ModeInternet)
+	e.ui.waitOutput(e.tab, "Đã huỷ bật Proxy internet.")
+	e.waitNet(NetOff)
+	if sessions, _, _ := e.host.Counts(); sessions != 0 {
+		t.Errorf("a session started although declined (%d)", sessions)
+	}
+}
+
+// Closing the tab, or the app, ends Proxy internet like Proxy repo: the
+// guard is told to put the server back before the connection goes.
+func TestProxyInternetStopsWhenTabOrAppCloses(t *testing.T) {
+	e := netSetup(t, &uplinktest.Host{Installed: true})
+	e.m.InternetOn(e.tab, ModeInternet)
+	e.waitNet(NetOn)
+	<-e.m.close(e.tab)
+	if _, stops, _ := e.host.Counts(); stops != 1 {
+		t.Errorf("tab closed: stops=%d", stops)
+	}
+
+	e = netSetup(t, &uplinktest.Host{Installed: true})
+	e.m.InternetOn(e.tab, ModeInternet)
+	e.waitNet(NetOn)
+	e.m.CloseAll()
+	if _, stops, _ := e.host.Counts(); stops != 1 {
+		t.Errorf("app closed: stops=%d", stops)
+	}
+}
+
+func TestInternetUnknownMode(t *testing.T) {
+	e := netSetup(t, &uplinktest.Host{Installed: true})
+	if err := e.m.InternetOn(e.tab, "vpn"); err == nil {
+		t.Error("unknown mode accepted")
+	}
+	if st := e.ui.last(e.tab); st.Internet.State != NetOff {
+		t.Errorf("state %+v", st.Internet)
+	}
+}
+
+func TestHours(t *testing.T) {
+	for d, want := range map[time.Duration]string{
+		8 * time.Hour: "8 giờ", 30 * time.Minute: "30 phút", 90 * time.Minute: "1 giờ 30 phút", 24 * time.Hour: "24 giờ",
+	} {
+		if got := hours(d); got != want {
+			t.Errorf("hours(%v) = %q, want %q", d, got, want)
+		}
 	}
 }

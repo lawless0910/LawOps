@@ -173,8 +173,10 @@ func (a *App) Ack(id string, n int) { a.mgr.Ack(id, n) }
 // CloseTab closes a tab and its connection.
 func (a *App) CloseTab(id string) error { return a.mgr.Close(id) }
 
-// InternetOn gives the tab's server internet access through this computer.
-func (a *App) InternetOn(id string) error { return a.mgr.InternetOn(id) }
+// InternetOn gives the tab's server internet access through this computer:
+// mode "repo" (the allowlist in config.yaml) or "internet" (any public
+// address on ports 80 and 443).
+func (a *App) InternetOn(id, mode string) error { return a.mgr.InternetOn(id, mode) }
 
 // InternetOff ends it; the server goes back to how it was.
 func (a *App) InternetOff(id string) error { return a.mgr.InternetOff(id) }
