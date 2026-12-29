@@ -1,6 +1,7 @@
 package config
 
 import (
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -209,5 +210,30 @@ func TestRateLimit(t *testing.T) {
 	}
 	if Default().RateLimit() != 0 {
 		t.Error("the default has a rate limit")
+	}
+}
+
+func TestOpenPolicyKeepsAllowCIDRs(t *testing.T) {
+	c := Default()
+	c.AllowCIDRs = []string{"10.20.0.0/16"}
+	p, err := c.OpenPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.Open() {
+		t.Fatal("not open")
+	}
+	if _, err := p.CheckTarget("any.example.net", 443); err != nil {
+		t.Errorf("any host refused: %v", err)
+	}
+	if err := p.CheckIP(netip.MustParseAddr("10.20.1.1")); err != nil {
+		t.Errorf("allow_cidrs address refused: %v", err)
+	}
+	if err := p.CheckIP(netip.MustParseAddr("10.30.1.1")); err == nil {
+		t.Error("private address outside allow_cidrs allowed")
+	}
+	c.AllowCIDRs = []string{"bad"}
+	if _, err := c.OpenPolicy(); err == nil {
+		t.Error("bad allow_cidrs accepted")
 	}
 }

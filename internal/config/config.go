@@ -312,6 +312,12 @@ func (c *Config) Policy(profiles []string) (*policy.Policy, error) {
 	return policy.New(rules, c.AllowCIDRs)
 }
 
+// OpenPolicy builds the policy of the "Proxy internet" mode: any public
+// address on ports 80 and 443. allow_cidrs still applies.
+func (c *Config) OpenPolicy() (*policy.Policy, error) {
+	return policy.NewOpen(c.AllowCIDRs)
+}
+
 // Domains lists the allowed domains of a set of profiles, for display.
 func (c *Config) Domains(profiles []string) []string {
 	var out []string

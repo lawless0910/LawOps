@@ -74,8 +74,10 @@ func elevate(sudoArgs, doasArgs string) string {
 type Options struct {
 	Host   string // as the person knows it, for the audit log
 	Policy *policy.Policy
-	TTL    time.Duration // clamped to 1m..24h; 0 means 8h
-	Idle   time.Duration // no proxy request for this long ends the session; 0: never
+	// Label names the kind of session in the audit log ("repo", "internet").
+	Label string
+	TTL   time.Duration // clamped to 1m..24h; 0 means 8h
+	Idle  time.Duration // no proxy request for this long ends the session; 0: never
 	// Apply lists the guard modules (shell, apt, ...). The firewall is
 	// always on.
 	Apply        []string
@@ -345,8 +347,11 @@ func Start(ctx context.Context, c Conn, o Options) (*Session, error) {
 	}
 
 	ok = true
-	o.Audit.Log(audit.Event{Event: audit.SessionStart, Host: o.Host, SessionID: s.ID,
-		Reason: fmt.Sprintf("applied=%s expires=%s", strings.Join(s.Ready.Applied, ","), s.Ready.Expires.UTC().Format(time.RFC3339))})
+	reason := fmt.Sprintf("applied=%s expires=%s", strings.Join(s.Ready.Applied, ","), s.Ready.Expires.UTC().Format(time.RFC3339))
+	if o.Label != "" {
+		reason = "mode=" + o.Label + " " + reason
+	}
+	o.Audit.Log(audit.Event{Event: audit.SessionStart, Host: o.Host, SessionID: s.ID, Reason: reason})
 	go s.monitor()
 	return s, nil
 }
