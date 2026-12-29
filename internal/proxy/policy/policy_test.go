@@ -146,3 +146,82 @@ func TestEmptyPolicyDeniesEverything(t *testing.T) {
 		t.Fatal("empty policy allowed a target")
 	}
 }
+
+// The "Proxy internet" policy: any host on 80 and 443, the blocked ranges
+// still blocked.
+func TestOpenPolicy(t *testing.T) {
+	p, err := NewOpen([]string{"10.9.9.9/32"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.Open() {
+		t.Fatal("Open() = false")
+	}
+	targets := []struct {
+		host   string
+		port   int
+		reason string
+	}{
+		{"example.com", 443, ""},
+		{"github.com", 80, ""},
+		{"a.b.c.example.org.", 443, ""},
+		{"93.184.216.34", 443, ""},
+		{"[2606:2800:220:1::1]", 80, ""},
+		{"example.com", 22, "port"},
+		{"example.com", 8443, "port"},
+		{"93.184.216.34", 25, "port"},
+		{"bad host", 443, "bad_host"},
+		{"", 443, "bad_host"},
+		{"example.com", 0, "bad_port"},
+	}
+	for _, tt := range targets {
+		_, err := p.CheckTarget(tt.host, tt.port)
+		got := ""
+		if d, ok := err.(*Denial); ok {
+			got = d.Reason
+		} else if err != nil {
+			t.Fatalf("%s:%d: non-denial error %v", tt.host, tt.port, err)
+		}
+		if got != tt.reason {
+			t.Errorf("CheckTarget(%q, %d) = %q, want %q", tt.host, tt.port, got, tt.reason)
+		}
+	}
+	// An IP literal comes back for the caller to check and dial.
+	if ip, _ := p.CheckTarget("[::ffff:93.184.216.34]", 443); ip != netip.MustParseAddr("93.184.216.34") {
+		t.Errorf("literal = %v", ip)
+	}
+	ips := []struct {
+		ip      string
+		blocked bool
+	}{
+		{"93.184.216.34", false},
+		{"2606:2800:220:1::1", false},
+		{"10.9.9.9", false}, // allow_cidrs
+		{"10.1.2.3", true},
+		{"192.168.1.10", true},
+		{"172.16.0.1", true},
+		{"127.0.0.1", true},
+		{"169.254.169.254", true},
+		{"100.64.0.1", true},
+		{"::1", true},
+		{"fe80::1", true},
+		{"fd00::1", true},
+		{"::ffff:192.168.1.1", true},
+		{"224.0.0.1", true},
+	}
+	for _, tt := range ips {
+		err := p.CheckIP(netip.MustParseAddr(tt.ip))
+		if (err != nil) != tt.blocked {
+			t.Errorf("CheckIP(%s) = %v, want blocked=%v", tt.ip, err, tt.blocked)
+		}
+	}
+	if _, err := NewOpen([]string{"nope"}); err == nil {
+		t.Error("bad allow_cidrs accepted")
+	}
+}
+
+func TestAllowlistPolicyIsNotOpen(t *testing.T) {
+	if testPolicy(t).Open() {
+		t.Error("allowlist policy reports Open")
+	}
+}

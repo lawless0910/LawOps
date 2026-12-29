@@ -462,3 +462,52 @@ func TestNewValidates(t *testing.T) {
 		t.Error("short token accepted")
 	}
 }
+
+// The "Proxy internet" policy through the proxy: any host on 80 and 443,
+// but a name or IP in a blocked range is refused, as in the allowlist mode.
+func TestOpenPolicyThroughProxy(t *testing.T) {
+	h := newHarness(t, startEcho(t), func(c *Config) {
+		p, err := policy.NewOpen(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Policy = p
+	})
+	for _, req := range []string{"CONNECT allowed.test:443", "CONNECT 93.184.216.34:443", "CONNECT [::ffff:93.184.216.34]:80"} {
+		c, _, resp := h.send(req + " HTTP/1.1\r\n" + authHeader(testToken) + "\r\n")
+		if resp.StatusCode != 200 {
+			t.Errorf("%s: status %d", req, resp.StatusCode)
+		}
+		c.Close()
+		if got := <-h.dialed; !strings.HasPrefix(got, "93.184.216.34:") {
+			t.Errorf("%s: dialed %s", req, got)
+		}
+	}
+	denied := []struct{ req, reason string }{
+		{"CONNECT rebind.test:443", "blocked_ip"},
+		{"CONNECT multi.test:443", "blocked_ip"},
+		{"CONNECT 10.0.0.1:443", "blocked_ip"},
+		{"CONNECT 127.0.0.1:443", "blocked_ip"},
+		{"CONNECT [fe80::1]:443", "blocked_ip"},
+		{"CONNECT allowed.test:22", "port"},
+		{"CONNECT 93.184.216.34:8080", "port"},
+	}
+	for _, d := range denied {
+		_, _, resp := h.send(d.req + " HTTP/1.1\r\n" + authHeader(testToken) + "\r\n")
+		if resp.StatusCode != 403 {
+			t.Errorf("%s: status %d, want 403", d.req, resp.StatusCode)
+		}
+		// Skip the request events of the allowed connections above.
+		var e audit.Event
+		for e = h.event(); e.Event == audit.Request; e = h.event() {
+		}
+		if e.Event != audit.Deny || e.Reason != d.reason {
+			t.Errorf("%s: audit %+v, want deny/%s", d.req, e, d.reason)
+		}
+	}
+	select {
+	case a := <-h.dialed:
+		t.Errorf("denied request dialed %s", a)
+	default:
+	}
+}

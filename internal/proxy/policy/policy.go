@@ -7,6 +7,9 @@
 //  3. every resolved IP must be outside the blocked ranges, unless inside
 //     allow_cidrs.
 //
+// The open policy (NewOpen) replaces steps 1 and 2 with "port 80 or 443";
+// step 3 applies as always.
+//
 // Dialing only the IPs that passed CheckIP (no re-resolve) is the caller's job.
 package policy
 
@@ -73,7 +76,27 @@ type rule struct {
 type Policy struct {
 	rules      []rule
 	allowCIDRs []netip.Prefix
+	// open allows any hostname or public IP on ports 80 and 443 (the
+	// "Proxy internet" mode). The blocked ranges still apply.
+	open bool
 }
+
+// NewOpen builds the policy of the "Proxy internet" mode: any hostname,
+// and any IP literal, on ports 80 and 443 only. Step 3 is unchanged, so
+// private, loopback, link-local and multicast addresses stay blocked
+// unless inside allowCIDRs: the server still cannot reach this computer
+// or its LAN.
+func NewOpen(allowCIDRs []string) (*Policy, error) {
+	p, err := New(nil, allowCIDRs)
+	if err != nil {
+		return nil, err
+	}
+	p.open = true
+	return p, nil
+}
+
+// Open reports whether p is the open policy of NewOpen.
+func (p *Policy) Open() bool { return p.open }
 
 // New validates rules and allowCIDRs and builds a Policy.
 func New(rules []Rule, allowCIDRs []string) (*Policy, error) {
@@ -121,6 +144,18 @@ func (p *Policy) CheckTarget(host string, port int) (literal netip.Addr, err err
 		return netip.Addr{}, deny("bad_port", "port %d", port)
 	}
 	h := normalizeHost(host)
+	if p.open {
+		if port != PortHTTPS && port != PortHTTP {
+			return netip.Addr{}, deny("port", "port %d not allowed (only 80 and 443)", port)
+		}
+		if ip, err := netip.ParseAddr(strings.Trim(h, "[]")); err == nil {
+			return ip.Unmap(), nil // CheckIP still refuses blocked ranges
+		}
+		if !validHostname(h) {
+			return netip.Addr{}, deny("bad_host", "invalid hostname %q", host)
+		}
+		return netip.Addr{}, nil
+	}
 	if ip, err := netip.ParseAddr(strings.Trim(h, "[]")); err == nil {
 		ip = ip.Unmap()
 		if !p.inAllowCIDRs(ip) {
