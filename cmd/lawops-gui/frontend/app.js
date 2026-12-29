@@ -716,9 +716,13 @@
     const ns = netState(tab);
     if (s.state === 'connected' || ns) {
       items.push('-');
-      if (ns === '') items.push({ label: 'Bật Internet cho server', run: () => toggleInternet(tab) });
-      else if (ns === 'on') items.push({ label: 'Tắt Internet', run: () => toggleInternet(tab) });
-      else if (ns === 'starting') items.push({ label: 'Huỷ bật Internet', run: () => toggleInternet(tab) });
+      const mode = netMode(tab);
+      const name = NET_MODES[mode].name;
+      if (ns === '') {
+        items.push({ label: 'Bật Proxy repo', run: () => toggleInternet(tab, 'repo') });
+        items.push({ label: 'Bật Proxy internet…', run: () => toggleInternet(tab, 'internet') });
+      } else if (ns === 'on') items.push({ label: 'Tắt ' + name, run: () => toggleInternet(tab, mode) });
+      else if (ns === 'starting') items.push({ label: 'Huỷ bật ' + name, run: () => toggleInternet(tab, mode) });
       if (s.state === 'connected' && ns === '') {
         items.push({ label: 'Gỡ proxy-guard khỏi server…', danger: true, run: () => uninstallGuard(tab) });
       }
@@ -787,6 +791,8 @@
       const ns = netState(tab);
       tab.netIco.hidden = ns === '';
       tab.netIco.classList.toggle('busy', ns === 'starting' || ns === 'stopping');
+      tab.netIco.classList.toggle('web', netMode(tab) === 'internet');
+      tab.netIco.title = 'Server này đang dùng ' + NET_MODES[netMode(tab)].name + ' qua máy này';
       tab.mcheck.hidden = !S.multi;
       tab.mcheck.checked = tab.multi;
       tab.btn.classList.toggle('in-multi', S.multi && tab.multi);
@@ -5723,16 +5729,21 @@
 
   // --------------------------------------------------------------- internet
   // A tab's server can use the internet through this computer, via
-  // proxy-guard on the server (Go: desktop.Manager.InternetOn).
-  const NET_TEXT = {
-    '': 'Internet: tắt',
-    starting: 'Đang bật Internet…',
-    on: 'Internet: bật',
-    stopping: 'Đang tắt Internet…',
+  // proxy-guard on the server (Go: desktop.Manager.InternetOn), in one of
+  // two modes run the same way: "Proxy repo" (the domains in config.yaml)
+  // and "Proxy internet" (any public address on ports 80 and 443, asked
+  // for each time). A tab has one session at a time.
+  const NET_MODES = {
+    repo: { btn: 'status-net', name: 'Proxy repo' },
+    internet: { btn: 'status-web', name: 'Proxy internet' },
   };
 
   function netState(tab) {
     return (tab && tab.state.internet && tab.state.internet.state) || '';
+  }
+
+  function netMode(tab) {
+    return (tab && tab.state.internet && tab.state.internet.mode) || 'repo';
   }
 
   function hhmm(ms) {
@@ -5742,29 +5753,49 @@
 
   function updateNet() {
     const tab = S.tabs.get(S.active);
-    const btn = $('status-net');
     const ns = netState(tab);
-    btn.hidden = !tab || (tab.state.state !== 'connected' && ns === '');
-    if (btn.hidden) return;
-    const net = tab.state.internet || {};
-    let text = NET_TEXT[ns] || ns;
-    if (ns === 'on' && net.until) text += ' · đến ' + hhmm(net.until);
-    $('status-net-text').textContent = text;
-    btn.className = 'status-net ' + (ns || 'off');
-    btn.disabled = ns === 'stopping';
-    btn.title = {
-      '': 'Cho server dùng Internet qua máy này: chỉ các domain được phép trong config.yaml, tự tắt khi đóng tab.',
-      starting: 'Bấm để huỷ',
-      on: 'Bấm để tắt; server trở về như trước khi bật.\nChỉ cho phép: ' + (net.domains || []).join(', '),
-      stopping: '',
-    }[ns] || '';
+    const cur = netMode(tab);
+    const net = (tab && tab.state.internet) || {};
+    const hide = !tab || (tab.state.state !== 'connected' && ns === '');
+    for (const [mode, m] of Object.entries(NET_MODES)) {
+      const btn = $(m.btn);
+      btn.hidden = hide;
+      if (hide) continue;
+      const mine = ns !== '' && cur === mode; // this mode's session
+      const st = mine ? ns : '';
+      let text = {
+        '': m.name + ': tắt',
+        starting: 'Đang bật ' + m.name + '…',
+        on: m.name + ': bật',
+        stopping: 'Đang tắt ' + m.name + '…',
+      }[st];
+      if (st === 'on' && net.until) text += ' · đến ' + hhmm(net.until);
+      $(m.btn + '-text').textContent = text;
+      btn.className = 'status-net ' + (mode === 'internet' ? 'web ' : '') + (st || 'off');
+      // While the other mode runs, this one waits: one session per server.
+      btn.disabled = st === 'stopping' || (ns !== '' && !mine);
+      btn.title = ns !== '' && !mine
+        ? 'Đang dùng ' + NET_MODES[cur].name + '. Tắt nó trước để bật ' + m.name + '.'
+        : {
+          '': mode === 'internet'
+            ? 'Cho server vào mọi địa chỉ công khai trên Internet (port 80, 443) qua máy này. Mạng nội bộ vẫn bị chặn; tắt, đóng tab hay tắt app là server trở về như cũ.'
+            : 'Cho server tải gói qua máy này: chỉ các kho (domain) được phép trong config.yaml. Tắt, đóng tab hay tắt app là server trở về như cũ.',
+          starting: 'Bấm để huỷ',
+          on: 'Bấm để tắt; server trở về như trước khi bật.\n' + (mode === 'internet'
+            ? 'Cho phép: mọi địa chỉ công khai, port 80 và 443.'
+            : 'Chỉ cho phép: ' + (net.domains || []).join(', ')),
+          stopping: '',
+        }[st];
+    }
   }
 
-  function toggleInternet(tab) {
+  // toggleInternet turns mode on for the tab, or its running session off.
+  function toggleInternet(tab, mode) {
     if (!tab) return;
     const ns = netState(tab);
     if (ns === 'stopping') return;
-    const call = ns === '' ? api().InternetOn(tab.id) : api().InternetOff(tab.id);
+    if (ns !== '' && netMode(tab) !== mode) return; // the other mode is on
+    const call = ns === '' ? api().InternetOn(tab.id, mode) : api().InternetOff(tab.id);
     call.catch((e) => toast(errText(e), true));
     tab.term.focus();
   }
@@ -5798,7 +5829,8 @@
     }
 
     $('new-session').addEventListener('click', () => openSessionDialog());
-    $('status-net').addEventListener('click', () => toggleInternet(S.tabs.get(S.active)));
+    $('status-net').addEventListener('click', () => toggleInternet(S.tabs.get(S.active), 'repo'));
+    $('status-web').addEventListener('click', () => toggleInternet(S.tabs.get(S.active), 'internet'));
     $('tab-new').addEventListener('click', focusQuick);
     $('multi-toggle').addEventListener('click', () => toggleMulti());
     $('multi-off').addEventListener('click', () => toggleMulti(false));

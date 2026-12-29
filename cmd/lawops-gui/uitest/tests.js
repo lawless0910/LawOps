@@ -346,50 +346,78 @@
     eq([lastConnect().target, 'key_path' in lastConnect()], ['u@h2', false], 'connect without key');
   });
 
-  test('the Internet switch follows the active tab and calls Go', async () => {
+  test('Proxy repo and Proxy internet sit side by side, follow the active tab and call Go', async () => {
     const id = T.lastTab;
-    const btn = $('status-net');
+    const repo = $('status-net');
+    const web = $('status-web');
     const tabEl = () => [...$('tabs').children].find((b) => b.classList.contains('active'));
     const menuLabels = () => {
       rightClick(tabEl());
-      const labels = [...$('menu').querySelectorAll('button')].map((b) => b.textContent);
-      return labels;
+      return [...$('menu').querySelectorAll('button')].map((b) => b.textContent);
     };
+    const pick = (label) => [...$('menu').querySelectorAll('button')].find((b) => b.textContent === label).click();
     const state = (internet, st) => T.emit('tab:state', {
       id, title: 't', target: 'root@10.0.0.9', state: st || 'connected', connected_at: Date.now(), internet,
     });
     state({ state: '' });
-    ok(!btn.hidden, 'shown for a connected tab');
-    eq($('status-net-text').textContent, 'Internet: tắt', 'off text');
-    ok(menuLabels().includes('Bật Internet cho server'), 'menu item to turn it on');
+    ok(!repo.hidden && !web.hidden, 'both shown for a connected tab');
+    eq($('status-net-text').textContent, 'Proxy repo: tắt', 'repo off text');
+    eq($('status-web-text').textContent, 'Proxy internet: tắt', 'internet off text');
+    ok(!repo.disabled && !web.disabled, 'both can be turned on');
+    let labels = menuLabels();
+    ok(labels.includes('Bật Proxy repo') && labels.includes('Bật Proxy internet…'), 'menu items to turn on: ' + labels);
     key($('menu'), { key: 'Escape' });
-    btn.click();
-    eq(calls('InternetOn').at(-1).args, [id], 'InternetOn');
+    repo.click();
+    eq(calls('InternetOn').at(-1).args, [id, 'repo'], 'InternetOn repo');
+    web.click();
+    eq(calls('InternetOn').at(-1).args, [id, 'internet'], 'InternetOn internet');
 
-    state({ state: 'starting' });
-    eq($('status-net-text').textContent, 'Đang bật Internet…', 'starting text');
+    // Proxy repo running: its button shows it, the other waits.
+    state({ state: 'starting', mode: 'repo' });
+    eq($('status-net-text').textContent, 'Đang bật Proxy repo…', 'starting text');
+    ok(web.disabled && web.title.includes('Tắt nó trước'), 'Proxy internet waits while Proxy repo runs');
     ok(!tabEl().querySelector('.tab-net').hidden, 'tab icon while starting');
     const end = new Date(2026, 0, 1, 18, 30).getTime();
-    state({ state: 'on', until: end, applied: ['firewall', 'shell', 'apt'], domains: ['archive.ubuntu.com'] });
-    eq($('status-net-text').textContent, 'Internet: bật · đến 18:30', 'on text');
-    ok(btn.classList.contains('on'), 'on style');
-    ok(btn.title.includes('archive.ubuntu.com'), 'allowed domains in the tooltip');
-    const labels = menuLabels();
-    ok(labels.includes('Tắt Internet') && !labels.some((l) => l.startsWith('Gỡ')), 'menu while on: ' + labels);
-    [...$('menu').querySelectorAll('button')].find((b) => b.textContent === 'Tắt Internet').click();
+    state({ state: 'on', mode: 'repo', until: end, applied: ['firewall', 'shell', 'apt'], domains: ['archive.ubuntu.com'] });
+    eq($('status-net-text').textContent, 'Proxy repo: bật · đến 18:30', 'on text');
+    eq($('status-web-text').textContent, 'Proxy internet: tắt', 'the other stays off');
+    ok(repo.classList.contains('on') && !web.classList.contains('on'), 'on style on Proxy repo only');
+    ok(repo.title.includes('archive.ubuntu.com'), 'allowed domains in the tooltip');
+    const nOn = calls('InternetOn').length;
+    web.click();
+    eq(calls('InternetOn').length, nOn, 'no second session from the other button');
+    labels = menuLabels();
+    ok(labels.includes('Tắt Proxy repo') && !labels.some((l) => l.startsWith('Bật') || l.startsWith('Gỡ')), 'menu while on: ' + labels);
+    pick('Tắt Proxy repo');
     eq(calls('InternetOff').at(-1).args, [id], 'InternetOff');
 
-    state({ state: 'stopping' });
-    ok(btn.disabled, 'disabled while stopping');
-    btn.click();
-    eq(calls('InternetOff').length + calls('InternetOn').length, 2, 'no call while stopping');
+    state({ state: 'stopping', mode: 'repo' });
+    ok(repo.disabled, 'disabled while stopping');
+    repo.click();
+    eq(calls('InternetOff').length, 1, 'no call while stopping');
     state({ state: '' });
     ok(tabEl().querySelector('.tab-net').hidden, 'tab icon gone');
-    ok(!btn.disabled, 'enabled again');
+    ok(!repo.disabled && !web.disabled, 'both enabled again');
+
+    // Proxy internet running: orange, tooltip says what it allows.
+    state({ state: 'on', mode: 'internet', until: end, applied: ['firewall', 'shell'] });
+    eq($('status-web-text').textContent, 'Proxy internet: bật · đến 18:30', 'internet on text');
+    ok(web.classList.contains('on') && web.classList.contains('web'), 'internet on style');
+    ok(web.title.includes('mọi địa chỉ công khai'), 'tooltip: ' + web.title);
+    ok(repo.disabled && !repo.classList.contains('on'), 'Proxy repo waits');
+    const ico = tabEl().querySelector('.tab-net');
+    ok(!ico.hidden && ico.classList.contains('web') && ico.title.includes('Proxy internet'), 'tab icon for Proxy internet');
+    ok(menuLabels().includes('Tắt Proxy internet'), 'menu to turn it off');
+    pick('Tắt Proxy internet');
+    eq(calls('InternetOff').length, 2, 'InternetOff for Proxy internet');
+    web.click();
+    eq(calls('InternetOff').length, 3, 'the button turns it off too');
+    state({ state: '' });
+    ok(!ico.classList.contains('web') || ico.hidden, 'icon back to normal');
 
     state({ state: '' }, 'closed');
-    ok(btn.hidden, 'hidden for a closed tab');
-    ok(!menuLabels().some((l) => l.includes('Internet')), 'no Internet item for a closed tab');
+    ok(repo.hidden && web.hidden, 'hidden for a closed tab');
+    ok(!menuLabels().some((l) => l.includes('Proxy')), 'no proxy item for a closed tab');
     key($('menu'), { key: 'Escape' });
   });
 
