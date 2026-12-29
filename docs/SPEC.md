@@ -211,6 +211,11 @@ lawops profiles                             # liệt kê profile
    `0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4, ::1/128, fc00::/7, fe80::/10, ::ffff:0:0/96`
 4. Dial **đúng IP vừa kiểm tra**, không resolve lại, để chống DNS rebinding.
 
+**Hai chế độ (quyết định của người dùng, 2026-12-29).** App desktop có hai nút cạnh nhau, chạy cùng một cơ chế (guard, remote forward, proxy trên laptop, revert khi tắt/đóng tab/tắt app/mất kết nối), chỉ khác policy:
+- **Proxy repo**: policy theo allowlist như trên (bước 1-4).
+- **Proxy internet**: bước 1-2 thay bằng "port đích là 80 hoặc 443"; mọi hostname hợp lệ và mọi IP literal đều qua. Bước 3-4 giữ nguyên: IP private/loopback/link-local/multicast vẫn bị chặn (trừ `allow_cidrs`), để server không vào ngược được laptop hay mạng LAN. Mỗi lần bật đều hỏi xác nhận. Audit `session_start` ghi `mode=internet`.
+- Mỗi server chỉ một phiên một lúc (mục 10.11), nên bật chế độ này phải tắt chế độ kia trước.
+
 **Giới hạn:**
 - Tối đa 256 kết nối đồng thời mỗi phiên.
 - Rate limit băng thông tuỳ chọn (`rate_limit_mbps`).
@@ -528,7 +533,7 @@ session|module|action|path|orig_mode|written_sha256|backup_path
 5. Input của guard được validate chặt theo mục 8.3, không bao giờ `eval`.
 6. Token sinh ngẫu nhiên cho mỗi phiên; không nằm trong argv, không trong file world-readable, không đọc được qua `systemctl show`, không có trong log.
 7. Firewall theo UID là lớp kiểm soát chính trên server; token là lớp thứ hai. Không dựng được firewall thì không mở phiên.
-8. Proxy phía laptop: allowlist domain + port, chặn IP private/loopback/link-local/multicast, dial đúng IP đã kiểm tra, không MITM.
+8. Proxy phía laptop: allowlist domain + port (chế độ Proxy internet: mọi đích công khai nhưng chỉ port 80/443, mục 7.4), luôn chặn IP private/loopback/link-local/multicast, dial đúng IP đã kiểm tra, không MITM.
 9. 407 lặp lại liên tục → tự ngắt phiên.
 10. TTL cứng và idle timeout.
 11. Mỗi server chỉ một phiên tại một thời điểm (lock).
@@ -662,7 +667,7 @@ Chạy cho mỗi distro Tier 1, trên VM thật hoặc container có systemd (Pr
 
 ## 16. Không làm ở v1 (non-goals)
 
-- Không phải VPN, không cho server ra internet tuỳ ý.
+- Không phải VPN. Chế độ Proxy internet (mục 7.4) cho server ra mọi địa chỉ công khai qua HTTP proxy, chỉ port 80/443; không có đường đi tới mạng nội bộ, không ra port khác.
 - Không MITM TLS, không cache.
 - Không chia sẻ proxy cho VM/LXC chạy bên trong Proxmox.
 - Không sửa cấu hình sshd của server.

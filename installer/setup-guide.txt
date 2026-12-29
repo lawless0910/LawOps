@@ -85,7 +85,7 @@ này (hoặc riêng file .exe) sang máy cần dùng rồi làm theo các bướ
   - Đang ở tab kết nối nhanh: chuột phải vào tab, chọn "Lưu thành server…".
   - Đổi IP, port, user, SSH key hoặc máy trung gian của một tab: chuột phải
     vào tab, chọn "Sửa thông tin kết nối…", sửa rồi bấm "Kết nối lại". Kết
-    nối cũ của tab được đóng (Internet đang bật cho server đó cũng tắt) rồi
+    nối cũ của tab được đóng (Proxy đang bật cho server đó cũng tắt) rồi
     tab kết nối lại với thông tin mới. Tab mở từ server đã lưu thì mặc định
     lưu luôn thay đổi vào server đó; bỏ dấu "Lưu luôn vào server" để chỉ đổi
     tab này. Mật khẩu không lưu ở đâu: khi kết nối lại, server cần mật khẩu
@@ -346,7 +346,7 @@ CÁC CÔNG CỤ (tab "Công cụ", mục 8 đến 17)
     cloud-utils-growpart (RHEL/Rocky/Alma/Oracle/CentOS/Fedora, Alpine),
     growpart (SUSE); trên Alpine resize2fs và xfs_growfs nằm trong
     e2fsprogs-extra và xfsprogs-extra. Server không ra được Internet thì
-    bật Internet cho server (mục 18) để cài.
+    bật Proxy repo (mục 18) để cài.
   - Chạy trên các bản Linux phổ biến (Ubuntu, Debian, RHEL/Rocky/Alma/
     Oracle 7-9, CentOS 7, Fedora, openSUSE/SLES, Alpine), có hay không có
     systemd, GNU hay BusyBox.
@@ -446,7 +446,7 @@ CÁC CÔNG CỤ (tab "Công cụ", mục 8 đến 17)
     LawOps, dùng khi server không tới được máy chủ NTP nào.
   - Server chưa cài dịch vụ đồng bộ giờ: cài gói chrony (apt/dnf/zypper
     install chrony, apk add chrony) rồi bấm đọc lại; server không ra
-    Internet thì bật Internet cho server (mục 18) trước.
+    Internet thì bật Proxy repo (mục 18) trước.
   - Chạy trên các bản Linux phổ biến, có hay không có systemd, GNU hay
     BusyBox.
 
@@ -517,9 +517,18 @@ CÁC CÔNG CỤ (tab "Công cụ", mục 8 đến 17)
   Server không ra được Internet (ví dụ "apt update" bị treo) có thể tạm
   dùng Internet của máy đang chạy LawOps, qua chính phiên SSH đang mở.
 
-  - Bật: ở tab SSH tới server đó, bấm "Internet: tắt" trên thanh trạng
-    thái dưới cùng, hoặc chuột phải vào tab và chọn "Bật Internet cho
-    server".
+  - Có hai chế độ, hai nút cạnh nhau trên thanh trạng thái dưới cùng:
+      Proxy repo      chỉ cho tải gói từ kho của distro (và các domain
+                      thêm trong config.yaml). Dùng cho apt/dnf/yum...
+      Proxy internet  cho server vào mọi địa chỉ công khai trên Internet,
+                      port 80 và 443 (web, curl, wget, git qua https, pip,
+                      npm, docker pull...). Mỗi lần bật đều hỏi lại.
+    Cả hai chạy cùng một cách và đều chặn mạng nội bộ, mạng LAN và chính
+    máy đang chạy LawOps. Mỗi server chỉ bật một chế độ một lúc: muốn đổi
+    thì tắt chế độ đang bật trước.
+  - Bật: ở tab SSH tới server đó, bấm "Proxy repo: tắt" hoặc "Proxy
+    internet: tắt" trên thanh trạng thái, hoặc chuột phải vào tab và chọn
+    "Bật Proxy repo" / "Bật Proxy internet…".
   - Lần đầu với mỗi server, LawOps đề nghị cài proxy-guard lên
     server và hỏi mật khẩu sudo (hoặc doas, trên máy không có sudo như
     Alpine) một lần. Mật khẩu không được lưu. User trên server phải có
@@ -529,31 +538,35 @@ CÁC CÔNG CỤ (tab "Công cụ", mục 8 đến 17)
     có hay không có systemd. Server cần có nftables hoặc iptables (Alpine
     mới cài không có: chạy "apk add nftables" trước), vì guard không mở
     đường nếu không dựng được firewall.
-  - Bật xong, tab in ra các domain được phép và giờ tự tắt. Với apt (Ubuntu,
+  - Bật xong, tab in ra những gì được phép và giờ tự tắt. Với apt (Ubuntu,
     Debian), dnf và yum (RHEL...), "sudo apt/dnf/yum install" dùng được
     ngay. zypper (SUSE) và apk (Alpine) chỉ đọc proxy từ biến môi trường,
     mà sudo/doas xoá biến đó: chạy "sudo -E zypper ...", "sudo -E apk ..."
     hoặc từ shell root đăng nhập ("sudo -i", "su -"). Shell mở sau đó tự có
     biến proxy cho curl, wget...; shell đang mở thì chạy:
         . /etc/profile.d/zz-proxy.sh
-  - Chỉ đi được tới các domain được phép. Mặc định đó là kho gói của distro
-    (Ubuntu, Debian, Devuan, RHEL, Oracle Linux, Rocky, Alma, CentOS,
-    Fedora, openSUSE, SLES, Alpine), theo distro của server. Muốn thêm domain, sửa file
-    config.yaml trong thư mục dữ liệu (mục 19).
+  - Proxy repo chỉ đi được tới các domain được phép. Mặc định đó là kho
+    gói của distro (Ubuntu, Debian, Devuan, RHEL, Oracle Linux, Rocky,
+    Alma, CentOS, Fedora, openSUSE, SLES, Alpine), theo distro của server.
+    Muốn thêm domain, sửa file config.yaml trong thư mục dữ liệu (mục 19).
   - Oracle Linux chạy trên Oracle Cloud (OCI) lấy gói từ máy chủ yum của
     vùng đó (dạng yum.<vùng>.oci.oraclecloud.com), không phải yum.oracle.com:
     thêm đúng tên đó vào profile "ol" trong config.yaml.
-  - Tắt: bấm lại nút đó. Internet cũng tự tắt khi bạn đóng tab, khi mất
-    kết nối, khi thoát app, sau 30 phút không dùng hoặc sau 8 giờ.
-  - Khi tắt, server trở về đúng như trước khi bật: file cấu hình proxy và
-    quy tắc firewall tạm đều được gỡ. Nếu mạng giữa hai máy bị đứt, guard
-    trên server tự gỡ sau khoảng 20 giây. Nếu server khởi động lại giữa
-    chừng, guard dọn ngay lúc khởi động.
+  - Tắt: bấm lại nút đó. Cả hai chế độ cũng tự tắt khi bạn đóng tab, khi
+    mất kết nối, khi thoát app, sau 30 phút không dùng hoặc sau 8 giờ.
+  - Khi tắt (chế độ nào cũng vậy), server trở về đúng như trước khi bật:
+    file cấu hình proxy và quy tắc firewall tạm đều được gỡ. Nếu mạng giữa
+    hai máy bị đứt, guard trên server tự gỡ sau khoảng 20 giây. Nếu server
+    khởi động lại giữa chừng, guard dọn ngay lúc khởi động.
   - Shell nào đã nạp biến proxy thì vẫn giữ biến đó sau khi tắt; gõ
         unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY
     hoặc mở shell mới.
   - Trên server, chỉ user đã bật, root và apt dùng được đường này. User
     khác bị firewall chặn.
+  - Proxy internet chỉ dùng được với chương trình biết đi qua HTTP proxy
+    (đa số công cụ dòng lệnh, trình quản lý gói, docker/podman). Không
+    phải VPN: ping, DNS trực tiếp, SSH ra ngoài hay port khác 80/443 không
+    đi được.
   - Gỡ proxy-guard khỏi server: chuột phải vào tab, chọn "Gỡ
     proxy-guard khỏi server…".
 

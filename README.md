@@ -23,10 +23,15 @@ ngoài.
   - SSH tunnel: chuyển tiếp port
   - Chạy lệnh trên nhiều server một lúc
   - Kiểm tra mạng: ping, DNS, port, HTTP, traceroute, port đang mở
-- **Internet tạm thời cho server**: server không có mạng ra ngoài vẫn cài được
-  gói (apt, dnf, yum, zypper, apk) và kéo image (docker, podman, containerd)
-  qua máy đang chạy app. Chỉ vào được các địa chỉ cho phép; tắt đi hoặc mất
-  kết nối là server tự trở lại như cũ.
+- **Internet tạm thời cho server** qua máy đang chạy app, hai chế độ cạnh
+  nhau:
+  - **Proxy repo**: chỉ cho tải gói (apt, dnf, yum, zypper, apk) và kéo image
+    (docker, podman, containerd) từ các kho được phép.
+  - **Proxy internet**: cho server ra mọi địa chỉ công khai qua web (port 80,
+    443), hỏi lại mỗi lần bật.
+
+  Cả hai đều chặn mạng nội bộ và chính máy bạn; tắt, đóng tab, tắt app hay
+  mất kết nối là server tự trở lại như cũ.
 - **An toàn**: host key của server bị đổi thì từ chối kết nối, có nhật ký các
   thao tác.
 - **Tự báo khi có bản mới.**
@@ -86,12 +91,15 @@ LawOps for Windows: saved servers on the left, one SSH terminal per tab.
 - Select text to copy it, right-click to paste. Ctrl+C copies when text is
   selected and otherwise interrupts. Pasting text that contains line breaks
   asks first, unless the shell uses bracketed paste.
-- Internet for the server in a tab: the "Internet" switch in the status bar
-  (or the tab's menu). The first time, LawOps offers to install
-  `proxy-guard` on the server, which needs the sudo password once. The
-  server's apt and new login shells then go through a proxy in the app, for
-  the domains in `config.yaml` only (by default the Ubuntu or Debian
-  archives), until you switch it off, close the tab, disconnect, or after
+- Internet for the server in a tab: the "Proxy repo" and "Proxy internet"
+  switches in the status bar (or the tab's menu); one at a time per server.
+  The first time, LawOps offers to install `proxy-guard` on the server,
+  which needs the sudo password once. The server's package manager and new
+  login shells then go through a proxy in the app: with Proxy repo, for the
+  domains in `config.yaml` only (by default the distro's archives); with
+  Proxy internet (confirmed each time), for any public address on ports 80
+  and 443. Private and loopback addresses are refused in both. It lasts
+  until you switch it off, close the tab, quit the app, disconnect, or after
   30 minutes idle or 8 hours. The guard then puts the server back as it was;
   if the connection is lost it does so on its own within about 20 seconds,
   and after a reboot at boot. The tab's menu also removes the guard.

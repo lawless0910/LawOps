@@ -1266,7 +1266,20 @@ File có thể bị thay đổi: `/etc/passwd`, `/etc/shadow` (+ `/etc/shadow-` 
 
 ## 7. Internet cho server (uplink + proxy-guard)
 
-**Mục đích**: server không ra được Internet (mạng kín) nhưng cần cài gói (`apt`, `dnf`, `yum`, `zypper`, `apk`) hay kéo image (`podman`). Bật Internet cho một tab thì server **mượn Internet của laptop qua chính kết nối SSH của tab**, chỉ tới các domain được phép, có thời hạn, và tự hoàn tác mọi thay đổi khi tắt.
+**Mục đích**: server không ra được Internet (mạng kín) nhưng cần cài gói (`apt`, `dnf`, `yum`, `zypper`, `apk`) hay kéo image (`podman`). Bật Internet cho một tab thì server **mượn Internet của laptop qua chính kết nối SSH của tab**, có thời hạn, và tự hoàn tác mọi thay đổi khi tắt.
+
+**Hai chế độ, cùng một cơ chế** (hai nút cạnh nhau trên thanh trạng thái, mỗi server một chế độ một lúc):
+
+| | Proxy repo | Proxy internet |
+|---|---|---|
+| Cho phép | domain trong `config.yaml` (mặc định: kho gói của distro) | mọi hostname, mọi IP công khai |
+| Port | 443; 80 nếu profile có `http: true` | chỉ 80 và 443 |
+| IP nội bộ, loopback, link-local, multicast | chặn (trừ `allow_cidrs`) | chặn (trừ `allow_cidrs`) |
+| Hỏi trước khi bật | không | có, mỗi lần |
+| Guard, firewall theo UID, token, TTL, idle, revert | như nhau | như nhau |
+| Audit `session_start` | `mode=repo` | `mode=internet` |
+
+Hai chế độ chỉ khác bước kiểm tra đích trong proxy (ô C2 trong sơ đồ dưới): Proxy internet thay "domain có trong allowlist?" bằng "port là 80 hoặc 443?". Code: `policy.NewOpen` ([internal/proxy/policy/policy.go](../internal/proxy/policy/policy.go)).
 
 Code: [internal/uplink/](../internal/uplink/) (phiên, cài guard), [internal/proxy/](../internal/proxy/) (proxy và chính sách), [internal/config/config.go](../internal/config/config.go) (allowlist), [internal/desktop/internet.go](../internal/desktop/internet.go) (GUI), [guard/proxy-guard](../guard/proxy-guard) (script chạy trên server), [guard/install.sh](../guard/install.sh), [guard/uninstall.sh](../guard/uninstall.sh). Bản thiết kế gốc: [SPEC.md](SPEC.md) mục 4-11.
 
